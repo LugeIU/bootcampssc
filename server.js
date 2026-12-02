@@ -13,6 +13,7 @@ let db;
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 const REGISTRATION_DEADLINE = new Date('2026-12-01T23:59:59+07:00');
+// Mốc bắt đầu tính trận: 05:00 sáng ngày 02/12/2026 (Giờ Việt Nam)
 const TOURNAMENT_START = new Date('2026-12-02T05:00:00+07:00');
 const DEFAULT_START_EPOCH = Math.floor(TOURNAMENT_START.getTime() / 1000);
 
@@ -41,7 +42,6 @@ async function updateAllPlayers() {
             const latestRiotId = await getRiotIdByPuuid(player.puuid);
             const stats = await getTftRankByPuuid(player.puuid);
 
-            // Nếu checkpoint_games chưa phải là timestamp (nhỏ hơn 1 tỷ), đặt về mốc khai mạc 02/12/2026
             const sinceEpoch = player.checkpoint_games > 1000000000 ? player.checkpoint_games : DEFAULT_START_EPOCH;
             const gamesInRound = await getGamesCountSince(player.puuid, sinceEpoch);
 
@@ -58,7 +58,7 @@ async function updateAllPlayers() {
     }
 }
 
-// 1. Lấy danh sách người chơi (games_played lúc này chính là số trận chuẩn trong kỳ)
+// 1. Lấy danh sách người chơi
 app.get('/api/players', async (req, res) => {
     await autoFallbackTiersIfNeeded();
     const players = await db.all(`
@@ -115,7 +115,7 @@ app.post('/api/admin/login', (req, res) => {
     }
 });
 
-// 4. Admin thêm người chơi muộn (tính trận từ thời điểm được thêm vào giải)
+// 4. Admin thêm người chơi muộn (Tính trận từ 5h sáng 02/12 như mọi người)
 app.post('/api/admin/add-late-player', async (req, res) => {
     const { secret, riot_id, tier_group } = req.body;
     if (secret !== process.env.ADMIN_SECRET) return res.status(403).json({ error: 'Không có quyền truy cập' });
@@ -132,27 +132,31 @@ app.post('/api/admin/add-late-player', async (req, res) => {
             return res.status(400).json({ error: `Tài khoản ${formattedName} đã có trong giải đấu!` });
         }
 
+        // Lấy mốc thời gian chung của những người đang thi đấu (mặc định là 5h sáng 02/12/2026)
+        const activeSample = await db.get("SELECT checkpoint_games FROM players WHERE status = 'ACTIVE' AND checkpoint_games > 1000000000 LIMIT 1");
+        const startEpoch = activeSample ? activeSample.checkpoint_games : DEFAULT_START_EPOCH;
+
         const stats = await getTftRankByPuuid(puuid);
-        const nowEpoch = Math.floor(Date.now() / 1000);
+        const gamesInRound = await getGamesCountSince(puuid, startEpoch);
 
         await db.run(
             `INSERT INTO players (riot_id, puuid, preferred_tier, tier_group, status, current_rank, current_lp, total_points, games_played, checkpoint_games)
-             VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?, ?, 0, ?)`,
-            [formattedName, puuid, tierNum, tierNum, stats.current_rank, stats.current_lp, stats.total_points, nowEpoch]
+             VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?)`,
+            [formattedName, puuid, tierNum, tierNum, stats.current_rank, stats.current_lp, stats.total_points, gamesInRound, startEpoch]
         );
 
-        res.json({ message: `Đã thêm bổ sung ${formattedName} vào giải đấu!` });
+        res.json({ message: `Đã thêm bổ sung ${formattedName} (Tính được ${gamesInRound} trận từ 5h sáng 02/12)!` });
     } catch (err) {
         res.status(400).json({ error: 'Không tìm thấy Riot ID này hoặc sai định dạng (VD: TenBan#VN2)' });
     }
 });
 
-// 5. Đặt lại mốc đếm trận về thời điểm hiện tại (0 trận)
+// 5. Đặt lại mốc đếm trận về 5h sáng 02/12 cho toàn bộ tuyển thủ
 app.post('/api/admin/reset-checkpoints', async (req, res) => {
     if (req.body.secret !== process.env.ADMIN_SECRET) return res.status(403).json({ error: 'Không có quyền truy cập' });
-    const nowEpoch = Math.floor(Date.now() / 1000);
-    await db.run("UPDATE players SET checkpoint_games = ?, games_played = 0", [nowEpoch]);
-    res.json({ message: 'Đã đặt lại mốc đếm trận về thời điểm hiện tại (0 trận) cho toàn bộ tuyển thủ!' });
+    await db.run("UPDATE players SET checkpoint_games = ?", [DEFAULT_START_EPOCH]);
+    await updateAllPlayers();
+    res.json({ message: 'Đã đồng bộ lại toàn bộ tuyển thủ theo mốc 05:00 sáng ngày 02/12/2026!' });
 });
 
 // 6. Admin duyệt/chỉnh sửa từng người chơi
@@ -179,7 +183,7 @@ app.post('/api/admin/activate-all', async (req, res) => {
         WHERE status = 'REGISTERED'
     `, [DEFAULT_START_EPOCH]);
     await updateAllPlayers();
-    res.json({ message: 'Đã kích hoạt giải đấu và đồng bộ số trận từ 02/12!' });
+    res.json({ message: 'Đã kích hoạt giải đấu và đồng bộ số trận từ 5h sáng 02/12!' });
 });
 
 // 8. Xóa người chơi
@@ -233,7 +237,6 @@ app.post('/api/admin/eliminate', async (req, res) => {
         }
     }
 
-    // Đặt mốc thời gian tính trận mới cho ngày tiếp theo
     const nextCheckpointEpoch = Math.floor(Date.now() / 1000);
     await db.run("UPDATE players SET checkpoint_games = ?, games_played = 0 WHERE status = 'ACTIVE'", [nextCheckpointEpoch]);
 
