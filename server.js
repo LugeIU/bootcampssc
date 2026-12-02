@@ -13,7 +13,7 @@ let db;
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 const REGISTRATION_DEADLINE = new Date('2026-12-01T23:59:59+07:00');
-const TOURNAMENT_START = new Date('2026-12-02T00:00:00+07:00');
+const TOURNAMENT_START = new Date('2026-12-02T05:00:00+07:00');
 const DEFAULT_START_EPOCH = Math.floor(TOURNAMENT_START.getTime() / 1000);
 
 async function autoFallbackTiersIfNeeded() {
