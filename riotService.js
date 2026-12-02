@@ -32,7 +32,6 @@ async function getPuuidByRiotId(riotId) {
     };
 }
 
-// Lấy lại Tên#Tag mới nhất từ PUUID khi người chơi đổi tên
 async function getRiotIdByPuuid(puuid) {
     const url = `https://asia.api.riotgames.com/riot/account/v1/accounts/by-puuid/${puuid}`;
     const response = await axios.get(url, { headers: HEADERS });
@@ -61,4 +60,12 @@ async function getTftRankByPuuid(puuid) {
     };
 }
 
-module.exports = { getPuuidByRiotId, getRiotIdByPuuid, getTftRankByPuuid };
+// Đếm chính xác số trận đã chơi kể từ mốc thời gian startTimeSeconds (Epoch seconds)
+async function getGamesCountSince(puuid, startTimeSeconds) {
+    // Cụm SEA / VN2 dùng routing 'sea' cho TFT-Match-V1
+    const url = `https://sea.api.riotgames.com/tft/match/v1/matches/by-puuid/${puuid}/ids?startTime=${startTimeSeconds}&count=100`;
+    const response = await axios.get(url, { headers: HEADERS });
+    return response.data.length;
+}
+
+module.exports = { getPuuidByRiotId, getRiotIdByPuuid, getTftRankByPuuid, getGamesCountSince };
