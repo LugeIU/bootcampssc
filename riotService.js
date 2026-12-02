@@ -32,6 +32,13 @@ async function getPuuidByRiotId(riotId) {
     };
 }
 
+// Lấy lại Tên#Tag mới nhất từ PUUID khi người chơi đổi tên
+async function getRiotIdByPuuid(puuid) {
+    const url = `https://asia.api.riotgames.com/riot/account/v1/accounts/by-puuid/${puuid}`;
+    const response = await axios.get(url, { headers: HEADERS });
+    return `${response.data.gameName}#${response.data.tagLine}`;
+}
+
 async function getTftRankByPuuid(puuid) {
     const url = `https://vn2.api.riotgames.com/tft/league/v1/by-puuid/${puuid}`;
     const response = await axios.get(url, { headers: HEADERS });
@@ -54,4 +61,4 @@ async function getTftRankByPuuid(puuid) {
     };
 }
 
-module.exports = { getPuuidByRiotId, getTftRankByPuuid };
+module.exports = { getPuuidByRiotId, getRiotIdByPuuid, getTftRankByPuuid };
