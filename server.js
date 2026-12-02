@@ -3,7 +3,7 @@ const cron = require('node-cron');
 require('dotenv').config();
 
 const { initDB } = require('./database');
-const { getPuuidByRiotId, getRiotIdByPuuid, getTftRankByPuuid } = require('./riotService');
+const { getPuuidByRiotId, getRiotIdByPuuid, getTftRankByPuuid, getGamesCountSince } = require('./riotService');
 
 const app = express();
 app.use(express.json());
@@ -14,6 +14,7 @@ const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 const REGISTRATION_DEADLINE = new Date('2026-12-01T23:59:59+07:00');
 const TOURNAMENT_START = new Date('2026-12-02T00:00:00+07:00');
+const DEFAULT_START_EPOCH = Math.floor(TOURNAMENT_START.getTime() / 1000);
 
 async function autoFallbackTiersIfNeeded() {
     if (new Date() >= TOURNAMENT_START) {
@@ -23,9 +24,9 @@ async function autoFallbackTiersIfNeeded() {
                 UPDATE players 
                 SET tier_group = CASE WHEN tier_group = 0 THEN preferred_tier ELSE tier_group END,
                     status = 'ACTIVE',
-                    checkpoint_games = games_played
+                    checkpoint_games = ?
                 WHERE status = 'REGISTERED' OR tier_group = 0
-            `);
+            `, [DEFAULT_START_EPOCH]);
         }
     }
 }
@@ -40,30 +41,28 @@ async function updateAllPlayers() {
             const latestRiotId = await getRiotIdByPuuid(player.puuid);
             const stats = await getTftRankByPuuid(player.puuid);
 
-            // Tự động sửa lỗi âm trận nếu Riot vừa reset mùa giải mới
-            let newCheckpoint = player.checkpoint_games;
-            if (stats.games_played < newCheckpoint) {
-                newCheckpoint = 0;
-            }
+            // Nếu checkpoint_games chưa phải là timestamp (nhỏ hơn 1 tỷ), đặt về mốc khai mạc 02/12/2026
+            const sinceEpoch = player.checkpoint_games > 1000000000 ? player.checkpoint_games : DEFAULT_START_EPOCH;
+            const gamesInRound = await getGamesCountSince(player.puuid, sinceEpoch);
 
             await db.run(
                 `UPDATE players 
                  SET riot_id = ?, current_rank = ?, current_lp = ?, total_points = ?, games_played = ?, checkpoint_games = ?, last_updated = CURRENT_TIMESTAMP 
                  WHERE id = ?`,
-                [latestRiotId, stats.current_rank, stats.current_lp, stats.total_points, stats.games_played, newCheckpoint, player.id]
+                [latestRiotId, stats.current_rank, stats.current_lp, stats.total_points, gamesInRound, sinceEpoch, player.id]
             );
         } catch (err) {
             console.error(`Lỗi cập nhật ${player.riot_id}:`, err.response?.status || err.message);
         }
-        await sleep(350);
+        await sleep(400);
     }
 }
 
-// 1. Lấy danh sách toàn bộ người chơi (đảm bảo số trận không bao giờ âm)
+// 1. Lấy danh sách người chơi (games_played lúc này chính là số trận chuẩn trong kỳ)
 app.get('/api/players', async (req, res) => {
     await autoFallbackTiersIfNeeded();
     const players = await db.all(`
-        SELECT *, MAX(0, games_played - checkpoint_games) AS games_in_round 
+        SELECT *, games_played AS games_in_round 
         FROM players 
         ORDER BY 
             CASE status WHEN 'ACTIVE' THEN 1 WHEN 'REGISTERED' THEN 2 ELSE 3 END ASC,
@@ -75,7 +74,7 @@ app.get('/api/players', async (req, res) => {
     });
 });
 
-// 2. Đăng ký công khai (trước hạn 01/12)
+// 2. Đăng ký công khai
 app.post('/api/register', async (req, res) => {
     if (new Date() > REGISTRATION_DEADLINE) {
         return res.status(400).json({ error: 'Cổng đăng ký đã đóng! Hãy liên hệ Admin SSC để được thêm thủ công.' });
@@ -97,8 +96,8 @@ app.post('/api/register', async (req, res) => {
         const stats = await getTftRankByPuuid(puuid);
         await db.run(
             `INSERT INTO players (riot_id, puuid, preferred_tier, tier_group, status, current_rank, current_lp, total_points, games_played, checkpoint_games)
-             VALUES (?, ?, ?, 0, 'REGISTERED', ?, ?, ?, ?, ?)`,
-            [formattedName, puuid, prefTierNum, stats.current_rank, stats.current_lp, stats.total_points, stats.games_played, stats.games_played]
+             VALUES (?, ?, ?, 0, 'REGISTERED', ?, ?, ?, 0, ?)`,
+            [formattedName, puuid, prefTierNum, stats.current_rank, stats.current_lp, stats.total_points, DEFAULT_START_EPOCH]
         );
 
         res.json({ message: `Đăng ký thành công ${formattedName}!` });
@@ -116,7 +115,7 @@ app.post('/api/admin/login', (req, res) => {
     }
 });
 
-// 4. Admin thêm người chơi muộn sau khi đã khóa cổng đăng ký
+// 4. Admin thêm người chơi muộn (tính trận từ thời điểm được thêm vào giải)
 app.post('/api/admin/add-late-player', async (req, res) => {
     const { secret, riot_id, tier_group } = req.body;
     if (secret !== process.env.ADMIN_SECRET) return res.status(403).json({ error: 'Không có quyền truy cập' });
@@ -134,10 +133,12 @@ app.post('/api/admin/add-late-player', async (req, res) => {
         }
 
         const stats = await getTftRankByPuuid(puuid);
+        const nowEpoch = Math.floor(Date.now() / 1000);
+
         await db.run(
             `INSERT INTO players (riot_id, puuid, preferred_tier, tier_group, status, current_rank, current_lp, total_points, games_played, checkpoint_games)
-             VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?)`,
-            [formattedName, puuid, tierNum, tierNum, stats.current_rank, stats.current_lp, stats.total_points, stats.games_played, stats.games_played]
+             VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?, ?, 0, ?)`,
+            [formattedName, puuid, tierNum, tierNum, stats.current_rank, stats.current_lp, stats.total_points, nowEpoch]
         );
 
         res.json({ message: `Đã thêm bổ sung ${formattedName} vào giải đấu!` });
@@ -146,11 +147,12 @@ app.post('/api/admin/add-late-player', async (req, res) => {
     }
 });
 
-// 5. Reset mốc số trận về 0 cho toàn bộ tuyển thủ
+// 5. Đặt lại mốc đếm trận về thời điểm hiện tại (0 trận)
 app.post('/api/admin/reset-checkpoints', async (req, res) => {
     if (req.body.secret !== process.env.ADMIN_SECRET) return res.status(403).json({ error: 'Không có quyền truy cập' });
-    await db.run("UPDATE players SET checkpoint_games = games_played");
-    res.json({ message: 'Đã đặt lại mốc số trận kỳ này về 0 cho toàn bộ tuyển thủ!' });
+    const nowEpoch = Math.floor(Date.now() / 1000);
+    await db.run("UPDATE players SET checkpoint_games = ?, games_played = 0", [nowEpoch]);
+    res.json({ message: 'Đã đặt lại mốc đếm trận về thời điểm hiện tại (0 trận) cho toàn bộ tuyển thủ!' });
 });
 
 // 6. Admin duyệt/chỉnh sửa từng người chơi
@@ -169,15 +171,15 @@ app.post('/api/admin/edit-player', async (req, res) => {
 app.post('/api/admin/activate-all', async (req, res) => {
     if (req.body.secret !== process.env.ADMIN_SECRET) return res.status(403).json({ error: 'Không có quyền truy cập' });
 
-    await updateAllPlayers();
     await db.run(`
         UPDATE players 
         SET tier_group = CASE WHEN tier_group = 0 THEN preferred_tier ELSE tier_group END,
             status = 'ACTIVE',
-            checkpoint_games = games_played
+            checkpoint_games = ?
         WHERE status = 'REGISTERED'
-    `);
-    res.json({ message: 'Đã kích hoạt giải đấu!' });
+    `, [DEFAULT_START_EPOCH]);
+    await updateAllPlayers();
+    res.json({ message: 'Đã kích hoạt giải đấu và đồng bộ số trận từ 02/12!' });
 });
 
 // 8. Xóa người chơi
@@ -191,7 +193,7 @@ app.delete('/api/admin/delete-player/:id', async (req, res) => {
 app.post('/api/admin/force-update', async (req, res) => {
     if (req.body.secret !== process.env.ADMIN_SECRET) return res.status(403).json({ error: 'Không có quyền truy cập' });
     await updateAllPlayers();
-    res.json({ message: 'Đã cập nhật xong dữ liệu & tên mới nhất từ Riot!' });
+    res.json({ message: 'Đã cập nhật xong dữ liệu, tên & số trận mới nhất từ Riot!' });
 });
 
 // 10. Chốt sổ thanh lọc cuối ngày
@@ -211,10 +213,9 @@ app.post('/api/admin/eliminate', async (req, res) => {
         let eliminatedCount = 0;
 
         for (const p of activeInTier) {
-            const gamesPlayedInRound = Math.max(0, p.games_played - p.checkpoint_games);
-            if (gamesPlayedInRound < min_games) {
+            if (p.games_played < min_games) {
                 await db.run("UPDATE players SET status = 'ELIMINATED', eliminated_round = ? WHERE id = ?", [round_number, p.id]);
-                eliminatedList.push(`${p.riot_id} (Bảng ${tier} - Thiếu trận: ${gamesPlayedInRound}/${min_games})`);
+                eliminatedList.push(`${p.riot_id} (Bảng ${tier} - Thiếu trận: ${p.games_played}/${min_games})`);
                 eliminatedCount++;
             }
         }
@@ -232,7 +233,10 @@ app.post('/api/admin/eliminate', async (req, res) => {
         }
     }
 
-    await db.run("UPDATE players SET checkpoint_games = games_played WHERE status = 'ACTIVE'");
+    // Đặt mốc thời gian tính trận mới cho ngày tiếp theo
+    const nextCheckpointEpoch = Math.floor(Date.now() / 1000);
+    await db.run("UPDATE players SET checkpoint_games = ?, games_played = 0 WHERE status = 'ACTIVE'", [nextCheckpointEpoch]);
+
     res.json({ message: `Hoàn tất chốt sổ Vòng ${round_number}`, eliminated: eliminatedList });
 });
 
