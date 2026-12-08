@@ -16,6 +16,24 @@ const REGISTRATION_DEADLINE = new Date('2026-12-01T23:59:59+07:00');
 const TOURNAMENT_START = new Date('2026-12-02T05:00:00+07:00');
 const DEFAULT_START_EPOCH = Math.floor(TOURNAMENT_START.getTime() / 1000);
 
+// Cấu hình số người tự động bị loại mỗi ngày lúc 23:59 cho từng bảng (từ 12/12 đến 25/12)
+const ELIMINATE_PER_DAY = {
+    1: 1, // Bảng 1: loại 1 người/ngày
+    2: 1  // Bảng 2: loại 1 người/ngày (đổi thành 0 nếu muốn tắt loại tự động bảng 2)
+};
+
+// Lấy thông tin ngày/giờ hiện tại theo múi giờ Việt Nam (+07:00)
+function getVietnamTimeInfo() {
+    const vnNow = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Ho_Chi_Minh' }));
+    const year = vnNow.getFullYear();
+    const month = vnNow.getMonth() + 1; // 1 - 12
+    const day = vnNow.getDate();        // 1 - 31
+    const hour = vnNow.getHours();
+    const minute = vnNow.getMinutes();
+    const dateKey = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    return { vnNow, year, month, day, hour, minute, dateKey };
+}
+
 async function autoFallbackTiersIfNeeded() {
     if (new Date() >= TOURNAMENT_START) {
         const pending = await db.all("SELECT * FROM players WHERE status = 'REGISTERED' OR tier_group = 0");
@@ -57,9 +75,54 @@ async function updateAllPlayers() {
     }
 }
 
+// Hàm tự động chốt sổ thanh lọc lúc 23:59 hằng ngày từ 12/12/2026 đến 25/12/2026
+async function runAutoEliminationIfDue() {
+    const { year, month, day, hour, minute, dateKey } = getVietnamTimeInfo();
+
+    // Chỉ chạy trong khoảng ngày 12/12/2026 -> 25/12/2026 và từ 23:59 trở đi
+    if (year !== 2026 || month !== 12 || day < 12 || day > 25) return;
+    if (hour < 23 || (hour === 23 && minute < 59)) return;
+
+    // Kiểm tra xem ngày hôm nay đã chạy chốt sổ tự động chưa để tránh loại trùng
+    const alreadyRan = await db.get("SELECT * FROM auto_elim_logs WHERE date_key = ?", [dateKey]);
+    if (alreadyRan) return;
+
+    // Đánh dấu đã khóa sổ ngày hôm nay ngay lập tức
+    await db.run("INSERT INTO auto_elim_logs (date_key) VALUES (?)", [dateKey]);
+
+    const roundNum = day - 11; // Ngày 12/12 = Vòng 1, ..., Ngày 25/12 = Vòng 14
+    console.log(`[AUTO ELIMINATION] Bắt đầu chốt sổ tự động ngày ${dateKey} (Vòng ${roundNum})...`);
+
+    await updateAllPlayers();
+
+    for (const tier of [1, 2]) {
+        const countToElim = ELIMINATE_PER_DAY[tier] || 0;
+        if (countToElim <= 0) continue;
+
+        const activeInTier = await db.all(
+            "SELECT * FROM players WHERE status = 'ACTIVE' AND tier_group = ? ORDER BY total_points ASC",
+            [tier]
+        );
+
+        if (activeInTier.length <= 1) continue;
+
+        const limit = Math.min(countToElim, activeInTier.length - 1);
+        for (let i = 0; i < limit; i++) {
+            const p = activeInTier[i];
+            await db.run(
+                "UPDATE players SET status = 'ELIMINATED', eliminated_round = ? WHERE id = ?",
+                [roundNum, p.id]
+            );
+            console.log(`[AUTO ELIMINATION] Bảng ${tier} - Đã loại: ${p.riot_id} (${p.current_rank} ${p.current_lp} LP)`);
+        }
+    }
+}
+
 // 1. Lấy danh sách người chơi
 app.get('/api/players', async (req, res) => {
     await autoFallbackTiersIfNeeded();
+    await runAutoEliminationIfDue();
+
     const players = await db.all(`
         SELECT *, games_played AS games_in_round 
         FROM players 
@@ -195,7 +258,7 @@ app.post('/api/admin/force-update', async (req, res) => {
     res.json({ message: 'Đã cập nhật xong dữ liệu, tên & số trận mới nhất từ Riot!' });
 });
 
-// 10. Chốt sổ thanh lọc riêng từng bảng (Chỉ loại người đứng bét bảng theo điểm, không giới hạn số trận)
+// 10. Chốt sổ thanh lọc thủ công (dự phòng khi cần điều chỉnh tay)
 app.post('/api/admin/eliminate', async (req, res) => {
     const { secret, target_tier, round_number, eliminate_count } = req.body;
     if (secret !== process.env.ADMIN_SECRET) return res.status(403).json({ error: 'Không có quyền truy cập' });
@@ -211,7 +274,6 @@ app.post('/api/admin/eliminate', async (req, res) => {
     await updateAllPlayers();
     const eliminatedList = [];
 
-    // Lấy danh sách đang thi đấu của bảng được chọn, sắp xếp từ điểm thấp nhất lên cao nhất
     const activeInTier = await db.all(
         "SELECT * FROM players WHERE status = 'ACTIVE' AND tier_group = ? ORDER BY total_points ASC",
         [tierNum]
@@ -231,12 +293,28 @@ app.post('/api/admin/eliminate', async (req, res) => {
     res.json({ message: `Hoàn tất chốt sổ Vòng ${roundNum}`, eliminated: eliminatedList });
 });
 
-cron.schedule('*/15 * * * *', () => {
-    updateAllPlayers();
+// Quét đồng bộ dữ liệu mỗi 15 phút
+cron.schedule('*/15 * * * *', async () => {
+    await updateAllPlayers();
+    await runAutoEliminationIfDue();
 });
 
-initDB().then(database => {
+// Lịch chạy tự động chốt sổ đúng 23:59 hằng ngày từ 12/12 đến 25/12 theo giờ Việt Nam
+cron.schedule('59 23 12-25 12 *', async () => {
+    await runAutoEliminationIfDue();
+}, {
+    timezone: 'Asia/Ho_Chi_Minh'
+});
+
+initDB().then(async (database) => {
     db = database;
+    // Tạo bảng lưu nhật ký các ngày đã tự động chốt sổ để tránh chạy trùng
+    await db.exec(`
+        CREATE TABLE IF NOT EXISTS auto_elim_logs (
+            date_key TEXT PRIMARY KEY,
+            executed_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+    `);
     const PORT = process.env.PORT || 3000;
     app.listen(PORT, () => console.log(`SSC Set19 Bootcamp Server chạy tại: http://localhost:${PORT}`));
 });
