@@ -60,12 +60,22 @@ async function getTftRankByPuuid(puuid) {
     };
 }
 
-// Đếm chính xác số trận đã chơi kể từ mốc thời gian startTimeSeconds (Epoch seconds)
+// Đếm số trận tối đa 400 trận bằng phân trang (mỗi trang 100 trận)
 async function getGamesCountSince(puuid, startTimeSeconds) {
-    // Cụm SEA / VN2 dùng routing 'sea' cho TFT-Match-V1
-    const url = `https://sea.api.riotgames.com/tft/match/v1/matches/by-puuid/${puuid}/ids?startTime=${startTimeSeconds}&count=100`;
-    const response = await axios.get(url, { headers: HEADERS });
-    return response.data.length;
+    let totalMatches = 0;
+    const maxLimit = 400;
+
+    for (let start = 0; start < maxLimit; start += 100) {
+        const url = `https://sea.api.riotgames.com/tft/match/v1/matches/by-puuid/${puuid}/ids?startTime=${startTimeSeconds}&start=${start}&count=100`;
+        const response = await axios.get(url, { headers: HEADERS });
+        const batchLength = response.data.length;
+        totalMatches += batchLength;
+
+        // Nếu trang hiện tại chưa đầy 100 trận tức là đã hết lịch sử đấu
+        if (batchLength < 100) break;
+    }
+
+    return totalMatches;
 }
 
 module.exports = { getPuuidByRiotId, getRiotIdByPuuid, getTftRankByPuuid, getGamesCountSince };
