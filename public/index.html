@@ -578,7 +578,7 @@
                     <h3>3. Thanh Lọc Hàng Ngày (23:59)</h3>
                     <ul class="rule-list">
                         <li>Đúng <strong>23:59 mỗi ngày</strong>, hệ thống tự động chốt sổ BXH của từng bảng.</li>
-                        <li>Tuyển thủ đứng <strong>bét bảng</strong> (hoặc không đủ số trận tối thiểu trong ngày) sẽ bị loại trực tiếp.</li>
+                        <li>Tuyển thủ đứng <strong>bét bảng</strong> sẽ bị loại trực tiếp.</li>
                         <li>Cuộc đua tiếp diễn cho tới ngày <strong>25/12</strong> để tìm ra Nhà Vô Địch của mỗi bảng.</li>
                     </ul>
                 </div>
@@ -688,7 +688,7 @@
         <div id="admin-dashboard" style="display:none;">
             <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:16px; padding-bottom:15px; border-bottom:1px solid #1e293b;">
                 <button class="btn-sm" style="background:#38bdf8; color:#05070e;" onclick="adminForceUpdate()">🔄 Cập Nhật Rank & Tên Ngay</button>
-                <button class="btn-sm" style="background:#eab308; color:#05070e;" onclick="adminResetCheckpoints()">🛠️ Đặt Lại Mốc Trận Về 0</button>
+                <button class="btn-sm" style="background:#eab308; color:#05070e;" onclick="adminResetCheckpoints()">🛠️ Đặt Lại Mốc Trận (5h 02/12)</button>
                 <button class="btn-sm" style="background:#22c55e; color:#05070e;" onclick="adminActivateAll()">🚀 Kích Hoạt Tất Cả</button>
             </div>
 
@@ -703,12 +703,15 @@
                 <button class="btn-sm" style="background:#38bdf8; color:#05070e;" onclick="adminAddLatePlayer(this)">Thêm Vào Giải</button>
             </div>
 
-            <!-- Chốt sổ thanh lọc cuối ngày -->
+            <!-- Chốt sổ thanh lọc cuối ngày riêng từng bảng -->
             <div style="background: rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.35); padding:14px; border-radius:12px; margin-bottom:20px;">
-                <strong style="color:#fca5a5; display:block; margin-bottom:8px;">🔥 Chốt Sổ Thanh Lọc Cuối Ngày (Từ 12/12):</strong>
-                <input type="number" id="elimRound" class="admin-input" placeholder="Ngày/Vòng số (VD: 1)" style="width:155px;">
-                <input type="number" id="elimMinGames" class="admin-input" placeholder="Trận tối thiểu (VD: 2)" style="width:165px;">
-                <input type="number" id="elimCount" class="admin-input" placeholder="Số người loại/bảng (VD: 1)" style="width:185px;">
+                <strong style="color:#fca5a5; display:block; margin-bottom:8px;">🔥 Chốt Sổ Thanh Lọc Cuối Ngày (Theo từng bảng):</strong>
+                <select id="elimTier" class="admin-input">
+                    <option value="1">Bảng 1: 💕 𝓭𝓪̂̀𝓾 𝓽𝓻𝓪̂𝓾u 💕</option>
+                    <option value="2">Bảng 2: 💕 𝓷𝓰𝓾 𝓵𝓸̛́𝓶𝓶 💕</option>
+                </select>
+                <input type="number" id="elimRound" class="admin-input" placeholder="Ngày/Vòng số (VD: 1)" style="width:165px;">
+                <input type="number" id="elimCount" class="admin-input" value="1" placeholder="Số người loại (VD: 1)" style="width:165px;">
                 <button class="btn-sm" style="background:#dc2626; color:#fff;" onclick="adminEliminate()">Chốt Sổ & Loại</button>
             </div>
 
@@ -930,7 +933,7 @@
     }
 
     async function adminResetCheckpoints() {
-        if (!confirm('Đặt lại số trận kỳ này về 0 cho tất cả tuyển thủ hiện tại?')) return;
+        if (!confirm('Đồng bộ lại mốc đếm trận từ 05:00 sáng 02/12 cho tất cả tuyển thủ?')) return;
         const res = await fetch('/api/admin/reset-checkpoints', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -1019,18 +1022,21 @@
     }
 
     async function adminEliminate() {
-        if (!confirm('Chắc chắn chốt sổ và loại người chơi?')) return;
+        const target_tier = parseInt(document.getElementById('elimTier').value);
         const round_number = parseInt(document.getElementById('elimRound').value);
-        const min_games = parseInt(document.getElementById('elimMinGames').value);
         const eliminate_count = parseInt(document.getElementById('elimCount').value);
+
+        if (!round_number || !eliminate_count) return alert('Vui lòng nhập đầy đủ Ngày/Vòng số và Số người loại!');
+        if (!confirm(`Chắc chắn chốt sổ Vòng ${round_number} và loại ${eliminate_count} người bét bảng ở ${TIER_NAMES[target_tier]}?`)) return;
 
         const res = await fetch('/api/admin/eliminate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ secret: adminSecret, round_number, min_games, eliminate_count })
+            body: JSON.stringify({ secret: adminSecret, target_tier, round_number, eliminate_count })
         });
         const data = await res.json();
-        alert(data.message + '\n\nDanh sách bị loại:\n' + (data.eliminated.join('\n') || 'Không có ai'));
+        if (data.error) return alert(data.error);
+        alert(`${data.message} (${TIER_NAMES[target_tier]})\n\nDanh sách bị loại:\n` + (data.eliminated.join('\n') || 'Không có ai'));
         fetchPlayers();
     }
 
