@@ -13,7 +13,6 @@ let db;
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 const REGISTRATION_DEADLINE = new Date('2026-12-01T23:59:59+07:00');
-// Mốc bắt đầu tính trận: 05:00 sáng ngày 02/12/2026 (Giờ Việt Nam)
 const TOURNAMENT_START = new Date('2026-12-02T05:00:00+07:00');
 const DEFAULT_START_EPOCH = Math.floor(TOURNAMENT_START.getTime() / 1000);
 
@@ -54,7 +53,7 @@ async function updateAllPlayers() {
         } catch (err) {
             console.error(`Lỗi cập nhật ${player.riot_id}:`, err.response?.status || err.message);
         }
-        await sleep(400);
+        await sleep(450);
     }
 }
 
@@ -115,7 +114,7 @@ app.post('/api/admin/login', (req, res) => {
     }
 });
 
-// 4. Admin thêm người chơi muộn (Tính trận từ 5h sáng 02/12 như mọi người)
+// 4. Admin thêm người chơi muộn
 app.post('/api/admin/add-late-player', async (req, res) => {
     const { secret, riot_id, tier_group } = req.body;
     if (secret !== process.env.ADMIN_SECRET) return res.status(403).json({ error: 'Không có quyền truy cập' });
@@ -132,17 +131,13 @@ app.post('/api/admin/add-late-player', async (req, res) => {
             return res.status(400).json({ error: `Tài khoản ${formattedName} đã có trong giải đấu!` });
         }
 
-        // Lấy mốc thời gian chung của những người đang thi đấu (mặc định là 5h sáng 02/12/2026)
-        const activeSample = await db.get("SELECT checkpoint_games FROM players WHERE status = 'ACTIVE' AND checkpoint_games > 1000000000 LIMIT 1");
-        const startEpoch = activeSample ? activeSample.checkpoint_games : DEFAULT_START_EPOCH;
-
         const stats = await getTftRankByPuuid(puuid);
-        const gamesInRound = await getGamesCountSince(puuid, startEpoch);
+        const gamesInRound = await getGamesCountSince(puuid, DEFAULT_START_EPOCH);
 
         await db.run(
             `INSERT INTO players (riot_id, puuid, preferred_tier, tier_group, status, current_rank, current_lp, total_points, games_played, checkpoint_games)
              VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?)`,
-            [formattedName, puuid, tierNum, tierNum, stats.current_rank, stats.current_lp, stats.total_points, gamesInRound, startEpoch]
+            [formattedName, puuid, tierNum, tierNum, stats.current_rank, stats.current_lp, stats.total_points, gamesInRound, DEFAULT_START_EPOCH]
         );
 
         res.json({ message: `Đã thêm bổ sung ${formattedName} (Tính được ${gamesInRound} trận từ 5h sáng 02/12)!` });
@@ -151,7 +146,7 @@ app.post('/api/admin/add-late-player', async (req, res) => {
     }
 });
 
-// 5. Đặt lại mốc đếm trận về 5h sáng 02/12 cho toàn bộ tuyển thủ
+// 5. Đặt lại mốc đếm trận về 5h sáng 02/12
 app.post('/api/admin/reset-checkpoints', async (req, res) => {
     if (req.body.secret !== process.env.ADMIN_SECRET) return res.status(403).json({ error: 'Không có quyền truy cập' });
     await db.run("UPDATE players SET checkpoint_games = ?", [DEFAULT_START_EPOCH]);
@@ -200,47 +195,40 @@ app.post('/api/admin/force-update', async (req, res) => {
     res.json({ message: 'Đã cập nhật xong dữ liệu, tên & số trận mới nhất từ Riot!' });
 });
 
-// 10. Chốt sổ thanh lọc cuối ngày
+// 10. Chốt sổ thanh lọc riêng từng bảng (Chỉ loại người đứng bét bảng theo điểm, không giới hạn số trận)
 app.post('/api/admin/eliminate', async (req, res) => {
-    const { secret, round_number, min_games, eliminate_count } = req.body;
+    const { secret, target_tier, round_number, eliminate_count } = req.body;
     if (secret !== process.env.ADMIN_SECRET) return res.status(403).json({ error: 'Không có quyền truy cập' });
+
+    const tierNum = parseInt(target_tier);
+    const roundNum = parseInt(round_number);
+    const countNum = parseInt(eliminate_count);
+
+    if (![1, 2].includes(tierNum) || isNaN(roundNum) || isNaN(countNum) || countNum < 1) {
+        return res.status(400).json({ error: 'Vui lòng chọn bảng, nhập số ngày/vòng và số người loại hợp lệ!' });
+    }
 
     await updateAllPlayers();
     const eliminatedList = [];
 
-    for (const tier of [1, 2]) {
-        const activeInTier = await db.all(
-            "SELECT * FROM players WHERE status = 'ACTIVE' AND tier_group = ? ORDER BY total_points DESC",
-            [tier]
-        );
+    // Lấy danh sách đang thi đấu của bảng được chọn, sắp xếp từ điểm thấp nhất lên cao nhất
+    const activeInTier = await db.all(
+        "SELECT * FROM players WHERE status = 'ACTIVE' AND tier_group = ? ORDER BY total_points ASC",
+        [tierNum]
+    );
 
-        let eliminatedCount = 0;
-
-        for (const p of activeInTier) {
-            if (p.games_played < min_games) {
-                await db.run("UPDATE players SET status = 'ELIMINATED', eliminated_round = ? WHERE id = ?", [round_number, p.id]);
-                eliminatedList.push(`${p.riot_id} (Bảng ${tier} - Thiếu trận: ${p.games_played}/${min_games})`);
-                eliminatedCount++;
-            }
-        }
-
-        const remaining = await db.all(
-            "SELECT * FROM players WHERE status = 'ACTIVE' AND tier_group = ? ORDER BY total_points ASC",
-            [tier]
-        );
-
-        const needMore = eliminate_count - eliminatedCount;
-        for (let i = 0; i < needMore && i < remaining.length; i++) {
-            const p = remaining[i];
-            await db.run("UPDATE players SET status = 'ELIMINATED', eliminated_round = ? WHERE id = ?", [round_number, p.id]);
-            eliminatedList.push(`${p.riot_id} (Bảng ${tier} - Hạng chót: ${p.current_rank} ${p.current_lp} LP)`);
-        }
+    if (activeInTier.length <= 1) {
+        return res.status(400).json({ error: 'Bảng này chỉ còn 1 người hoặc không còn ai đang thi đấu!' });
     }
 
-    const nextCheckpointEpoch = Math.floor(Date.now() / 1000);
-    await db.run("UPDATE players SET checkpoint_games = ?, games_played = 0 WHERE status = 'ACTIVE'", [nextCheckpointEpoch]);
+    const limit = Math.min(countNum, activeInTier.length - 1);
+    for (let i = 0; i < limit; i++) {
+        const p = activeInTier[i];
+        await db.run("UPDATE players SET status = 'ELIMINATED', eliminated_round = ? WHERE id = ?", [roundNum, p.id]);
+        eliminatedList.push(`${p.riot_id} (${p.current_rank} - ${p.current_lp} LP)`);
+    }
 
-    res.json({ message: `Hoàn tất chốt sổ Vòng ${round_number}`, eliminated: eliminatedList });
+    res.json({ message: `Hoàn tất chốt sổ Vòng ${roundNum}`, eliminated: eliminatedList });
 });
 
 cron.schedule('*/15 * * * *', () => {
