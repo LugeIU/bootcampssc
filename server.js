@@ -7,7 +7,7 @@ const { getPuuidByRiotId, getRiotIdByPuuid, getTftRankByPuuid, getRecent20Stats 
 
 const app = express();
 app.use(express.json());
-app.use(express.static('public')) ;
+app.use(express.static('public'));
 
 let db;
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
@@ -19,7 +19,7 @@ async function migrateDatabase() {
 
     const addColumn = async (name, typeDef) => {
         if (!colNames.includes(name)) {
-            await db.exec(`ALTER TABLE players ADD COLUMN ${name} ${typeDef}`);
+            await db.run(`ALTER TABLE players ADD COLUMN ${name} ${typeDef}`);
         }
     };
 
@@ -40,7 +40,6 @@ async function updateAllPlayers() {
             const stats = await getTftRankByPuuid(player.puuid);
             const recent = await getRecent20Stats(player.puuid);
 
-            // Lưu mốc điểm ban đầu (nếu chưa có) để tính biến thiên LP
             const baseline = player.baseline_points && player.baseline_points > 0
                 ? player.baseline_points
                 : stats.total_points;
