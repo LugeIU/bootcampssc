@@ -7,7 +7,7 @@ const { getPuuidByRiotId, getRiotIdByPuuid, getTftRankByPuuid, getRecent20Stats 
 
 const app = express();
 app.use(express.json());
-app.use(express.static('public'));
+app.use(express.static('public')) ;
 
 let db;
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
