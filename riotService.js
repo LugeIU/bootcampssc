@@ -112,5 +112,5 @@ module.exports = {
     getPuuidByRiotId,
     getRiotIdByPuuid,
     getTftRankByPuuid,
-    getRecent20Stats 
+    getRecent20Stats
 };
