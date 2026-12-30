@@ -12,6 +12,8 @@ const TIER_BASE_POINTS = {
 
 const RANK_BONUS = { 'IV': 0, 'III': 100, 'II': 200, 'I': 300 };
 
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
 function calculatePoints(tier, rank, lp) {
     if (!tier || TIER_BASE_POINTS[tier] === undefined) return 0;
     if (['MASTER', 'GRANDMASTER', 'CHALLENGER'].includes(tier)) {
@@ -22,7 +24,7 @@ function calculatePoints(tier, rank, lp) {
 
 async function getPuuidByRiotId(riotId) {
     const [gameName, tagLine] = riotId.split('#');
-    if (!gameName || !tagLine) throw new Error('Sai định dạng Riot ID (Ví dụ: TenBan#VN2)');
+    if (!gameName || !tagLine) throw new Error('Sai định dạng Riot ID (VD: TenBan#VN2)');
 
     const url = `https://asia.api.riotgames.com/riot/account/v1/accounts/by-riot-id/${encodeURIComponent(gameName.trim())}/${encodeURIComponent(tagLine.trim())}`;
     const response = await axios.get(url, { headers: HEADERS });
@@ -44,7 +46,14 @@ async function getTftRankByPuuid(puuid) {
     const rankedData = response.data.find(entry => entry.queueType === 'RANKED_TFT');
 
     if (!rankedData) {
-        return { current_rank: 'UNRANKED', current_lp: 0, total_points: 0, games_played: 0 };
+        return {
+            current_rank: 'UNRANKED',
+            current_lp: 0,
+            total_points: 0,
+            games_played: 0,
+            wins: 0,
+            losses: 0
+        };
     }
 
     const totalPoints = calculatePoints(rankedData.tier, rankedData.rank, rankedData.leaguePoints);
@@ -56,26 +65,52 @@ async function getTftRankByPuuid(puuid) {
         current_rank: displayRank,
         current_lp: rankedData.leaguePoints,
         total_points: totalPoints,
-        games_played: rankedData.wins + rankedData.losses
+        games_played: rankedData.wins + rankedData.losses,
+        wins: rankedData.wins,
+        losses: rankedData.losses
     };
 }
 
-// Đếm số trận tối đa 400 trận bằng phân trang (mỗi trang 100 trận)
-async function getGamesCountSince(puuid, startTimeSeconds) {
-    let totalMatches = 0;
-    const maxLimit = 400;
+// Lấy thống kê Tỉ lệ Top 4 và Top 1 từ tối đa 20 trận gần nhất
+async function getRecent20Stats(puuid) {
+    const idsUrl = `https://sea.api.riotgames.com/tft/match/v1/matches/by-puuid/${puuid}/ids?count=20`;
+    const idsRes = await axios.get(idsUrl, { headers: HEADERS });
+    const matchIds = idsRes.data || [];
 
-    for (let start = 0; start < maxLimit; start += 100) {
-        const url = `https://sea.api.riotgames.com/tft/match/v1/matches/by-puuid/${puuid}/ids?startTime=${startTimeSeconds}&start=${start}&count=100`;
-        const response = await axios.get(url, { headers: HEADERS });
-        const batchLength = response.data.length;
-        totalMatches += batchLength;
-
-        // Nếu trang hiện tại chưa đầy 100 trận tức là đã hết lịch sử đấu
-        if (batchLength < 100) break;
+    if (matchIds.length === 0) {
+        return { recent_games: 0, top4_rate: 0, top1_rate: 0 };
     }
 
-    return totalMatches;
+    let top4Count = 0;
+    let top1Count = 0;
+    let validGames = 0;
+
+    for (const matchId of matchIds) {
+        try {
+            const matchUrl = `https://sea.api.riotgames.com/tft/match/v1/matches/${matchId}`;
+            const matchRes = await axios.get(matchUrl, { headers: HEADERS });
+            const participant = matchRes.data.info.participants.find(p => p.puuid === puuid);
+            if (participant) {
+                validGames++;
+                if (participant.placement <= 4) top4Count++;
+                if (participant.placement === 1) top1Count++;
+            }
+        } catch (err) {
+            // Bỏ qua nếu trận lỗi hoặc rate limit tạm thời
+        }
+        await sleep(120);
+    }
+
+    return {
+        recent_games: validGames,
+        top4_rate: validGames > 0 ? Number(((top4Count / validGames) * 100).toFixed(1)) : 0,
+        top1_rate: validGames > 0 ? Number(((top1Count / validGames) * 100).toFixed(1)) : 0
+    };
 }
 
-module.exports = { getPuuidByRiotId, getRiotIdByPuuid, getTftRankByPuuid, getGamesCountSince };
+module.exports = {
+    getPuuidByRiotId,
+    getRiotIdByPuuid,
+    getTftRankByPuuid,
+    getRecent20Stats
+};
